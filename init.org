@@ -1,6 +1,7 @@
 #+TITLE: Emacs config
 #+PROPERTY: header-args:emacs-lisp :lexical t
 #+OPTIONS: toc:nil
+
 * early-init.el
 :PROPERTIES:
 :header-args:emacs-lisp: :tangle early-init.el
@@ -8,6 +9,13 @@
 #+begin_src emacs-lisp
 ;; -*- lexical-binding: t; -*-
   ;;; early-init.el --- Early initialization before GUI is created -*- lexical-binding: t; -*-
+
+;; Prevent loading of site-start.el (not needed and adds startup time).
+(setq site-run-file nil)
+
+;; Suppress noisy byte-compiler warnings during JIT compilation of init.el.
+;; Must be set here (not in init.el) to affect init.el's own compilation.
+(setq byte-compile-warnings '(not free-vars unresolved noruntime lexical make-local docstrings obsolete))
 
 ;; Minimize GC during startup by raising thresholds to the absolute maximum.
 ;; This prevents the garbage collector from running while packages are loading.
@@ -45,6 +53,8 @@
 (setq package-enable-at-startup nil)
 
 ;; Native-compilation settings -------------------------------------------------
+;; Limit async native-comp worker threads to avoid CPU thrashing.
+(setq native-comp-async-jobs-number 4)
 ;; JIT-compile Lisp to native code as soon as a file is loaded.
 (setq native-comp-jit-compilation t)
 ;; Suppress async native-compilation warnings in the echo area.
@@ -89,20 +99,18 @@
 #+begin_src emacs-lisp
 ;; -*- lexical-binding: t; -*-
 (progn
-  ;; Initialize the built-in package system.
+  ;; --- Set package archives FIRST, before any network I/O ---
+  ;; Use TUNA mirrors (China) for faster downloads.
+  (setq package-archives '(("gnu"    . "https://mirrors.tuna.tsinghua.edu.cn/elpa/gnu/")
+                           ("nongnu" . "https://mirrors.tuna.tsinghua.edu.cn/elpa/nongnu/")
+                           ("melpa"  . "https://mirrors.tuna.tsinghua.edu.cn/elpa/melpa/")))
+  ;; Initialize the built-in package system (with above mirrors).
   (package-initialize)
-  ;; Ensure the local package index exists; download if missing.
-  (unless package-archive-contents
-    (package-refresh-contents))
   ;; Bootstrap `use-package` if it is not already installed.
   (unless (package-installed-p 'use-package)
     (package-install 'use-package))
   (eval-when-compile
     (require 'use-package))
-  ;; Use TUNA mirrors (China) for faster downloads.
-  (setq package-archives '(("gnu"    . "https://mirrors.tuna.tsinghua.edu.cn/elpa/gnu/")
-                           ("nongnu" . "https://mirrors.tuna.tsinghua.edu.cn/elpa/nongnu/")
-                           ("melpa"  . "https://mirrors.tuna.tsinghua.edu.cn/elpa/melpa/")))
   ;; Native-compile installed packages for better performance.
   (setq package-native-compile t
         ;; Allow upgrading packages that are built-in to Emacs.
@@ -113,6 +121,8 @@
         use-package-always-defer t
         ;; Generate minimal expansion code in the macro expansion.
         use-package-expand-minimally t
+        ;; Silence use-package loading messages to reduce I/O overhead.
+        use-package-verbose nil
         ;; Disable post-startup statistics to reduce overhead.
         use-package-compute-statistics nil))
 #+END_SRC
@@ -120,7 +130,7 @@
 #+RESULTS:
 
 ** 内置行为与基础设置
-*** 核心设置
+*** 基础设置与内置包
 #+begin_src emacs-lisp
 ;; Command-line options -------------------------------------------------------
 ;; Remove X11-style switches (e.g. -fn, -bg) so Emacs ignores them.
@@ -155,12 +165,17 @@
   :custom
   (tramp-terminal-type "tramp")
   (tramp-default-method "ssh")
-  (tramp-verbose 6))
+  (tramp-verbose 1)
+  :config
+  ;; Suppress PuTTY/plink registry probing on Windows.
+  (when (eq system-type 'windows-nt)
+    (add-to-list 'tramp-connection-properties
+                 (list nil "login-program" tramp-default-method))))
 
 ;; Garbage-Collection Magic Hack (gcmh) ---------------------------------------
 (use-package gcmh
   :ensure t
-  :demand t
+  :defer t                                  ; loaded by hook below, no need to demand
   :diminish                                 ; hide "gcmh" from the modeline
   :hook (emacs-startup . gcmh-mode)        ; start immediately after init
   :custom
@@ -217,11 +232,11 @@
         savehist-autosave-interval 300))    ; auto-save every 5 minutes
 #+end_src
 
-*** 使用地址
+*** 路径定义
 #+BEGIN_SRC emacs-lisp
 (require 'cl-lib)
 (defun my/normalize-path (PATH)
-  "Convert a Windows PATH to Emacs-style forward slashes and ensure a trailing slash."
+  "Convert Windows PATH to Emacs-style forward slashes with trailing slash."
   (file-name-as-directory
    (replace-regexp-in-string "\\\\" "/" (convert-standard-filename PATH))))
 ;; --- Root directories ---
@@ -283,31 +298,6 @@
 *** 主题配置
 #+begin_src emacs-lisp
 ;; -------------------------------------------------------------------
-;; Panel – fancy startup dashboard with weather, image, and quote
-;; -------------------------------------------------------------------
-(use-package panel
-  ;; Fetch from GitHub; pin to branch "main"
-  :vc (panel :url "https://github.com/LuciusChen/panel.git"
-             :branch "main")
-  ;; Create the dashboard as soon as Emacs is ready
-  :hook (after-init . panel-create-hook)
-  :config
-  ;; ---------- Basic display settings ----------
-  (setq panel-title "Happy hacking, Emacs ♥  you"   ; main banner text
-        panel-show-file-path nil                    ; hide recent-file path
-        panel-min-left-padding 10                   ; left margin (columns)
-        panel-path-max-length 20                    ; truncate long paths
-        ;; Geo-coordinates for weather / sunrise: Dalian, China
-        ;;panel-latitude  38.9140
-        panel-latitude 46.58333
-        ;;panel-longitude 121.6147
-        panel-longtitude 125.0
-        ;; Custom header image
-        panel-image-file   (locate-user-emacs-file "etc/bitmap.png")
-        panel-image-width  400
-        panel-image-height 169))
-
-;; -------------------------------------------------------------------
 ;; Circadian – automatic light/dark theme switcher
 ;; -------------------------------------------------------------------
 (use-package circadian
@@ -321,12 +311,15 @@
         calendar-latitude  38.9140
         calendar-longitude 121.6147
         calendar-location-name "Dalian")
-  ;; Activate theme scheduler after init
-  :hook (after-init . circadian-setup))
+  ;; Activate theme scheduler after Emacs is idle
+  (run-with-idle-timer 2 nil #'circadian-setup))
 ;; 2. Mode Line
 (use-package doom-modeline
   :ensure t
-  :hook (after-init . doom-modeline-mode)
+  :defer t
+  :init
+  ;; Load mode-line after Emacs is idle so it doesn't slow down startup
+  (run-with-idle-timer 0.1 nil #'doom-modeline-mode)
   :config
   (setq doom-modeline-height 35
         doom-modeline-buffer-file-name-style 'relative-from-project
@@ -350,6 +343,7 @@
   ;; Higher = faster acceleration curve
   (pixel-scroll-precision-interpolation-factor 30))
 #+end_src
+
 *** 字体配置
 #+begin_src emacs-lisp
   ;;; Font setup – optimized (cached + lazy-load)
@@ -404,7 +398,7 @@
   (add-hook 'circadian-after-load-theme-hook
             (lambda (_theme) (my/setup-fonts-beautiful))))
 #+end_src
-*** 图标与 Modeline
+*** 图标
 #+begin_src emacs-lisp
 (use-package nerd-icons
   :ensure t
@@ -560,7 +554,7 @@
                    goto-last-change))
       (advice-add cmd :after #'my/recenter-and-pulse))))
 #+end_src
-** 编辑器设置
+** 编辑器
 #+begin_src emacs-lisp
 (use-package emacs
   :custom
@@ -807,7 +801,6 @@
      "*esh command on file*")))
 #+end_src
 
-** 编辑体验增强
 *** Simple 模式增强
 #+begin_src emacs-lisp
 (use-package simple
@@ -866,12 +859,6 @@
                   tabulated-list-entries)))))
     (advice-add #'list-processes--refresh :after #'my/list-processes--prettify)))
 #+end_src
-*** 删除选中文本
-#+begin_src emacs-lisp
-(use-package delsel
-  :ensure nil
-  :hook (after-init . delete-selection-mode))
-#+end_src
 *** 跳转 (Avy)
 #+begin_src emacs-lisp
 (use-package avy
@@ -886,21 +873,15 @@
         avy-background t
         avy-style 'pre))
 #+end_src
-*** 自动配对
-#+begin_src emacs-lisp
-(use-package elec-pair
-  :ensure nil
-  :hook (after-init . electric-pair-mode)
-  :config
-  (setq electric-pair-inhibit-predicate 'electric-pair-conservative-inhibit))
-#+end_src
 *** 智能删除空白
 #+begin_src emacs-lisp
 (use-package hungry-delete
   :ensure t
   :diminish
-  :hook (after-init . global-hungry-delete-mode)
+  :defer t
   :init
+  (run-with-idle-timer 1 nil #'global-hungry-delete-mode)
+  :config
   (setq hungry-delete-chars-to-skip " \t\f\v"
         hungry-delete-except-modes
         '(help-mode minibuffer-mode minibuffer-inactive-mode calc-mode)))
@@ -916,7 +897,9 @@
 #+begin_src emacs-lisp
 (use-package so-long
   :ensure t
-  :hook (after-init . global-so-long-mode))
+  :defer t
+  :init
+  (run-with-idle-timer 2 nil #'global-so-long-mode))
 #+end_src
 *** Hideshow & auto-fill
 #+BEGIN_SRC emacs-lisp
@@ -992,7 +975,10 @@
 ;; ------------------------------------------------------------------
 (use-package vertico
   :ensure t
-  :hook (after-init . vertico-mode)
+  :defer t
+  :init
+  ;; Enable vertico after a short idle to keep startup snappy
+  (run-with-idle-timer 0.1 nil #'vertico-mode)
   :bind (:map vertico-map
          ("RET"   . vertico-directory-enter)      ; enter directory
          ("DEL"   . vertico-directory-delete-char) ; delete char or go up dir
@@ -1012,7 +998,12 @@
 
 (use-package marginalia
   :ensure t
-  :hook (after-init . marginalia-mode)
+  :defer t
+  :after vertico
+  :init
+  ;; Enable marginalia-mode after vertico is loaded
+  (with-eval-after-load 'vertico
+    (marginalia-mode 1))
   :custom
   ;; 优化：右对齐，更美观
   (marginalia-align 'center)
@@ -1109,12 +1100,13 @@
     (insert color))
 
   ;; --- Orderless compiler for consult ---
-  (defun consult--orderless-regexp-compiler (input type &rest _config)
-    "Use orderless patterns inside consult."
-    (setq input (orderless-pattern-compiler input))
-    (cons
-     (mapcar (lambda (r) (consult--convert-regexp r type)) input)
-     (lambda (str) (orderless--highlight input str))))
+  (with-no-warnings
+    (defun consult--orderless-regexp-compiler (input type &rest _config)
+      "Use orderless patterns inside consult."
+      (setq input (orderless-pattern-compiler input))
+      (cons
+       (mapcar (lambda (r) (consult--convert-regexp r type)) input)
+       (lambda (str) (orderless--highlight input str)))))
 
   ;; ----------------------------------------------------------------
   ;; Preview & performance
@@ -1262,9 +1254,11 @@
          ("RET"      . corfu-complete)
          ("S-TAB"    . corfu-previous)
          ([backtab]  . corfu-previous))
-  :hook ((after-init . global-corfu-mode)
-         (global-corfu-mode . corfu-popupinfo-mode)
+  :hook ((global-corfu-mode . corfu-popupinfo-mode)
          (global-corfu-mode . corfu-history-mode))
+  :init
+  ;; Enable corfu after idle to avoid startup delay
+  (run-with-idle-timer 0.3 nil #'global-corfu-mode)
   :custom-face
   (corfu-border ((t (:inherit region :background unspecified))))
   :config
@@ -1313,9 +1307,15 @@
 (use-package yasnippet
   :ensure t
   :diminish
+  :defer t
   :hook (prog-mode . yas-minor-mode)
   :config
-  (yas-reload-all)
+  ;; Snippet directories scanned once on first yas-minor-mode activation
+  (defun my/yas-reload-once ()
+    "Reload snippets then remove self from hook."
+    (yas-reload-all)
+    (remove-hook 'yas-minor-mode-hook #'my/yas-reload-once))
+  (add-hook 'yas-minor-mode-hook #'my/yas-reload-once)
   ;; silence backquote-change warning
   (with-eval-after-load 'warnings
     (cl-pushnew '(yasnippet backquote-change) warning-suppress-types :test 'equal))
@@ -1354,7 +1354,7 @@
                        #'yasnippet-capf))))
   (add-hook 'eglot-managed-mode-hook #'my/eglot-capf-with-yasnippet))
 #+end_src
-** 项目文件与工具
+** 项目与版本控制
 *** Ibuffer
 #+begin_src emacs-lisp
 ;; ------------------------------------------------------------------
@@ -1487,8 +1487,10 @@
 #+begin_src emacs-lisp
 (use-package rg
   :ensure t
-  ;; Activate default key-bindings under C-c s prefix
-  :hook (after-init . rg-enable-default-bindings)
+  :defer t
+  :init
+  ;; Setup default bindings after idle (non-critical)
+  (run-with-idle-timer 3 nil #'rg-enable-default-bindings)
 
   ;; Quick-access keys (after C-c s)
   :bind (:map rg-global-map
@@ -1503,7 +1505,8 @@
 
   :config
   ;; Add custom file-type alias for Go templates
-  (cl-pushnew '("tmpl" . "*.tmpl") rg-custom-type-aliases))
+  (with-no-warnings
+    (cl-pushnew '("tmpl" . "*.tmpl") rg-custom-type-aliases)))
 #+end_src
 
 *** Bookmark
@@ -1599,57 +1602,51 @@
       (setq revert-buffer-function #'my/bookmark-bmenu--revert)
       (tabulated-list-init-header))))
 #+end_src
-** 笔记系统
-*** Org 性能优化
+
+*** Project
 #+begin_src emacs-lisp
-(defvar my/org-optimized-p nil
-  "Whether Org emphasis regexp has been optimised.")
-
-(defun my/org-optimize-emphasis-parsing ()
-  "One-time tweak to make Org emphasis parsing faster and CJK-friendly."
-  (interactive)
-  (unless my/org-optimized-p
-    ;; ----------------------------------------------------------
-    ;; 1.  Simpler pre/post chars → fewer back-tracking steps
-    ;; ----------------------------------------------------------
-    (setq org-emphasis-regexp-components
-          '("-[:space:]('\"{[:nonascii:]"   ; pre
-            "-[:space:].,:!?;'\")}\$$[:nonascii:]" ; post
-            "[:space:]"                      ; border
-            "."                              ; body
-            1))                              ; newline ok
-
-    ;; ----------------------------------------------------------
-    ;; 2.  Tell Org to rebuild the emphasis regexps
-    ;; ----------------------------------------------------------
-    (org-set-emph-re 'org-emphasis-regexp-components
-                     org-emphasis-regexp-components)
-
-    ;; ----------------------------------------------------------
-    ;; 3.  (Optional) tighten sub-string regexp for LaTeX/CJK
-    ;; ----------------------------------------------------------
-    (setq org-match-substring-regexp
-          (concat
-           ;; LaTeX symbols  $$...$$, $...$
-           "\\(?:\$\$[^$]+\$\$\\|\$[^$]+\$\\)"
-           "\\|"
-           ;; balanced {...} or (...)  – up to org-match-sexp-depth
-           (org-create-multibrace-regexp "{" "}" org-match-sexp-depth)
-           "\\|"
-           (org-create-multibrace-regexp "(" ")" org-match-sexp-depth)
-           "\\|"
-           ;; simple asterisk list marker or numeric prefix
-           "\\(?:\\*\\|[+-]?[0-9]+\\)"))
-
-    ;; ----------------------------------------------------------
-    ;; 4.  Force Org to recompile its syntax table
-    ;; ----------------------------------------------------------
-    (org-element-update-syntax)
-    (setq my/org-optimized-p t)))
-
-;; Auto-apply when first opening an Org file
-(add-hook 'org-mode-hook #'my/org-optimize-emphasis-parsing)
+(use-package project
+  :ensure nil                                    ; 内置包
+  :defer t                                       ; 按需加载
+  :bind (("C-x p f" . project-find-file)        ; 快速找文件
+         ("C-x p g" . project-find-regexp)      ; 全文搜索（rg）
+         ("C-x p b" . project-switch-to-buffer) ; 仅项目内 buffer
+         ("C-x p k" . project-kill-buffers)     ; 一键关闭项目 buffer
+         ("C-x p p" . project-switch-project)   ; 最近项目切换
+         ("C-x p d" . project-dired)            ; 在项目根打开 dired
+         ("C-x p c" . project-compile)          ; 在项目根编译
+         ("C-x p e" . project-eshell))          ; 在项目根开 eshell
+  :custom
+  ;; 用 ripgrep 替代 grep（需先装 rg）
+  (project-find-regexp-function (if (executable-find "rg")
+                                    #'project-ripgrep
+                                  #'project-find-regexp))
+  ;; 缓存 50 个最近项目
+  (project-list-size 50)
+  ;; 把缓存文件集中存放
+  (project-list-file (locate-user-emacs-file "etc/project-list.el"))
+  ;; 模糊匹配：vertico 用户自动生效，默认 completion 也够用
+  (project-completion-system 'default))
 #+end_src
+
+*** Magit
+#+begin_src emacs-lisp
+(use-package magit
+  :ensure t
+  :hook (git-commit-setup . git-commit-setup-flyspell)
+  :bind (("C-x g" . magit-status)
+         ("C-x M-g" . magit-dispatch)
+         ("C-c M-g" . magit-file-dispatch))
+  :custom
+  (magit-diff-refine-hunk t)
+  (magit-diff-paint-whitespace nil)
+  (magit-ediff-dwim-show-on-hunks t))
+(use-package gptel-magit
+  :ensure t
+  :hook (magit-mode . gptel-magit-install))
+#+end_src
+
+** 笔记系统
 *** Org-mode 核心配置
 #+begin_src emacs-lisp
 (use-package org
@@ -1662,11 +1659,9 @@
                  (lazytab-mode 1)               ; TAB cycles headings/src blocks
                  (visual-line-mode 1)           ; soft wrap long lines
                  (yas-minor-mode 1)             ; snippets
-                 (my/add-latex-in-org-mode-expansions)
-                 ;; one-time emphasis regexp optimisation
-                 (my/org-optimize-emphasis-parsing)))
+                 (my/add-latex-in-org-mode-expansions)))
    ;; refresh inline images after executing babel blocks
-   (org-babel-after-execute . org-redisplay-inline-images))
+   (org-babel-after-execute . org-link-preview-refresh))
   :bind (("C-c a" . org-agenda)               ; global agenda dispatcher
          :map org-mode-map
          ("C-c i" . yank-media)               ; paste image from clipboard
@@ -1697,7 +1692,7 @@
   ;; LaTeX preview
   ;; ----------------------------------------------------------------
   (org-preview-latex-image-directory
-   (expand-file-name "orgltxpng/" (or (getenv "TEMP") "/tmp")))
+   (locate-user-emacs-file "etc/org-latex-preview/"))
   (org-latex-preview-numbered t)
   ;; ----------------------------------------------------------------
   ;; Navigation & imenu
@@ -1929,60 +1924,43 @@
     (add-hook 'kill-emacs-hook #'my/org-emphasis-unload))
   ;; ================================================================
   ;; Org-mode Image Handling: Clipboard to Disk with Caption
-  ;; ================================================================
-  ;; Enable image yanking to save as files
+  ;; -- Image paste to disk with auto-caption --
   (setq org-yank-image-save-method "file")
 
-  ;; -------------------- Path Generator --------------------
   (defun my/org-yank-image-file-name ()
-    "Generate organized figure path under current heading.
-                Creates: Figure/heading-name/YYYYMMDD_HHMMSS.png"
+    "Generate Figure/heading/YYYYMMDD_HHMMSS.png relative to current file."
     (unless (buffer-file-name)
-      (user-error "Buffer must be saved before inserting images"))
-
-    (let* ((heading (or (org-get-heading t t t t) "default"))
-           (clean-heading (replace-regexp-in-string
-                           "[^a-zA-Z0-9\u4e00-\u9fa5-]+" "_" heading))
-           (time-stamp (format-time-string "%Y%m%d_%H%M%S"))
-           (fig-dir (expand-file-name
-                     (concat "Figure/" clean-heading "/")
-                     (file-name-directory (buffer-file-name))))
-           (full-path (expand-file-name (concat time-stamp ".png") fig-dir)))
-
-      (make-directory fig-dir t)
-      full-path))
-
+      (user-error "Save buffer before pasting images"))
+    (let* ((heading (replace-regexp-in-string
+                     "[^[:alnum:]\u4e00-\u9fa5-]+" "_"
+                     (or (org-get-heading t t t t) "default")))
+           (dir (expand-file-name (format "Figure/%s/" heading)
+                                  (file-name-directory (buffer-file-name))))
+           (path (expand-file-name (format-time-string "%Y%m%d_%H%M%S.png") dir)))
+      (make-directory dir t)
+      path))
   (setq org-yank-image-file-name-function #'my/org-yank-image-file-name)
 
-  ;; -------------------- Caption Insertion --------------------
-  (defun my/org-add-image-caption ()
-    "Add #+CAPTION: above the last inserted image link."
+  (defun my/org-insert-caption-after-yank (&rest _)
+    "Prompt for #+CAPTION after yanking an image."
     (when (eq major-mode 'org-mode)
-      (save-excursion
-        ;; Find the last inserted image link
-        (when (re-search-backward
-               "^\\[\\[file:\\([^]]+\\.png\\)\\]\\]$"
-               (line-beginning-position 0) t)
-          (let* ((file-path (match-string 1))
-                 (file-name (file-name-nondirectory file-path))
-                 (default-caption (file-name-sans-extension file-name))
-                 (caption (read-string
-                           (format "Caption (default: %s): " default-caption)
-                           nil nil default-caption)))
-
-            (unless (string-empty-p caption)
-              ;; Insert caption above the image link
-              (goto-char (line-beginning-position))
-              (insert (format "#+CAPTION: %s\n" caption))
-              (message "✓ Caption added: %s" caption)))))))
-
-  ;; -------------------- Hook Integration --------------------
-  (defun my/yank-image-with-caption (&rest _)
-    "Wrapper to add caption after image insertion in org-mode."
-    (when (eq major-mode 'org-mode)
-      (run-with-idle-timer 0.1 nil #'my/org-add-image-caption)))
-
-  (advice-add 'yank-media :after #'my/yank-image-with-caption)
+      (run-with-idle-timer
+       0.1 nil
+       (lambda ()
+         (save-excursion
+           (when (re-search-backward "^\\[\\[file:\\([^]]+\\.png\\)\\]\\]$"
+                                    (line-beginning-position 0) t)
+             (let ((caption (read-string
+                             (format "Caption [%s]: "
+                                     (file-name-sans-extension
+                                      (file-name-nondirectory (match-string 1))))
+                             nil nil
+                             (file-name-sans-extension
+                              (file-name-nondirectory (match-string 1))))))
+               (unless (string-empty-p caption)
+                 (goto-char (line-beginning-position))
+                 (insert (format "#+CAPTION: %s\n" caption))))))))))
+  (advice-add 'yank-media :after #'my/org-insert-caption-after-yank)
   ;; ----------------------------------------------------------------
   ;; LaTeX & expand-region tweaks
   ;; ----------------------------------------------------------------
@@ -2081,7 +2059,7 @@
   (denote-link-fontify t)
   (denote-date-prompt-use-org-read-date t)
   (denote-date-format "%Y-%m-%d %a")
-  :hook ((org-mode . denote-fontify-links-mode-maybe)
+  :hook ((org-mode . denote-fontify-links-mode)
          (dired-mode . denote-dired-mode-in-directories))
   :bind (("C-c n n" . denote)
          ("C-c n R" . denote-rename-file)
@@ -2094,53 +2072,24 @@
          ("C-c C-d C-i" . denote-dired-link-marked-notes))
   :config
   (denote-rename-buffer-mode 1)
+  (defun my/denote-template (name &rest headings)
+    "Build a Denote template string from NAME and HEADINGS.
+    Each heading is a string; empty strings produce a blank line."
+    (mapconcat #'identity headings "\n"))
   (setq denote-templates
-        `((报告 . "* 摘要\n\n* 引言\n\n* 主体\n** 方法\n** 结果\n\n* 结论\n\n* 参考文献\n\n")
-          (日记 . ,(concat "* 今日总结"
-                           "\n\n"
-                           "* 待办事项"
-                           "\n** 已完成"
-                           "\n** 未完成"
-                           "\n\n"
-                           "* 思考与感悟"
-                           "\n\n"))
-          (新闻联播 . ,(concat "* 重点新闻"
-                               "\n\n"
-                               "* 高频主题"
-                               "\n\n"
-                               "* 关键数据"
-                               "\n\n"))
-          (文献 . ,(concat "* 文献信息"
-                           "\n** 期刊/会议"
-                           "\n\n"
-                           "* 主要内容"
-                           "\n\n"
-                           "* 关键观点"
-                           "\n\n"
-                           "* 逻辑过程"
-                           "\n\n"
-                           "* 本文发现"
-                           "\n\n"
-                           "* 使用的方法"
-                           "\n\n"
-                           "* 使用的数据"
-                           "\n\n"
-                           "* 机制分析"
-                           "\n\n"))
-          (草稿 . ,(concat "* 大纲"
-                           "\n\n"
-                           "** 理论逻辑"
-                           "\n\n"
-                           "** 数据"
-                           "\n\n"
-                           "** 假设"
-                           "\n\n"
-                           "** 模型"
-                           "\n\n"
-                           "* 初稿"
-                           "\n\n"
-                           "* 修改记录"
-                           "\n\n")))))
+        `((报告 . ,(my/denote-template
+                   "报告" "* 摘要" "" "* 引言" "" "* 主体" "** 方法" "** 结果" "" "* 结论" "" "* 参考文献" ""))
+          (日记 . ,(my/denote-template
+                   "日记" "* 今日总结" "" "* 待办事项" "** 已完成" "** 未完成" "" "* 思考与感悟" ""))
+          (新闻联播 . ,(my/denote-template
+                       "新闻联播" "* 重点新闻" "" "* 高频主题" "" "* 关键数据" ""))
+          (会议 . ,(my/denote-template
+                   "会议" "* 议题" "" "* 讨论要点" "" "* 决议" "" "* 待办" ""))
+          (文献 . ,(my/denote-template
+                   "文献" "* 文献信息" "** 期刊/会议" "** DOI" ""
+                   "* 核心发现" "" "* 方法与数据" "" "* 关键论证" "" "* 笔记" ""))
+          (草稿 . ,(my/denote-template
+                   "草稿" "* 大纲" "** 理论逻辑" "** 数据" "** 模型" "" "* 初稿" "" "* 修改记录" "")))))
 (use-package consult-denote
   :ensure t
   :after (consult denote)
@@ -2349,7 +2298,7 @@
         (org-agenda-redo))))
   (advice-add 'org-capture-finalize :after #'my/org-capture-refresh-agenda))
 #+end_src
-*** Org Modern
+*** Org 外观
 #+begin_src emacs-lisp
 (use-package org-appear
   :ensure t
@@ -2445,8 +2394,8 @@
   ;; 定时更新（每小时）
   (run-at-time "00:00" 3600 #'my/org-agenda-to-appt)
 
-  ;; 启动时延迟5秒加载
-  (run-at-time "5 sec" nil #'my/org-agenda-to-appt)
+  ;; 启动时延迟加载（idle 后执行，不阻塞启动）
+  (run-with-idle-timer 10 nil #'my/org-agenda-to-appt)
 
   ;; 各种钩子自动更新
   (add-hook 'org-finalize-agenda-hook #'my/org-agenda-to-appt)
@@ -2582,7 +2531,7 @@
   (markdown-toc-header-toc-title "## 目录"))
 #+end_src
 ** 编程语言
-*** Python 配置文件
+*** Python
 #+begin_src emacs-lisp
 ;; 2. uv-mode 配置（官方推荐写法）
 (use-package uv-mode
@@ -2597,9 +2546,11 @@
   (with-eval-after-load 'eglot
     (add-to-list 'eglot-server-programs
                  '((python-mode python-ts-mode)
-                   "basedpyright-langserver" "--stdio"))))
+                   "ty" "server"
+                   :initializationOptions
+                   (:python.analysis.indentSize 4)))))
 #+end_src
-*** Elisp配置
+*** Elisp
 #+BEGIN_SRC emacs-lisp
 (use-package elisp-mode
   :ensure nil
@@ -2714,7 +2665,8 @@
                     (func (when (and (or (re-search-forward "^Value:?[\s|\n]" nil t)
                                          (goto-char orig-point))
                                      (sexp-at-point))
-                            (end-of-sexp)
+                             (with-no-warnings
+                               (end-of-sexp))
                             (backward-char 1)
                             (catch 'break
                               (while t
@@ -2730,7 +2682,7 @@
                 (helpful-update)
               (revert-buffer nil t))))))))
 #+end_src
-*** FORMAT-ALL
+*** 代码格式化 (Apheleia)
 #+begin_src emacs-lisp
 (use-package apheleia
   :ensure t
@@ -2757,7 +2709,7 @@
   (setf (alist-get 'python-mode apheleia-mode-alist) 'ruff)
   (setf (alist-get 'python-ts-mode apheleia-mode-alist) 'ruff))
 #+end_src
-*** EGLOT-MODE
+*** Eglot (LSP)
 #+begin_src emacs-lisp
 (use-package eglot
   :hook ((prog-mode . (lambda ()
@@ -2799,28 +2751,6 @@
 #+end_src
 *** 编程模式通用设置
 #+begin_src emacs-lisp
-(use-package project
-  :ensure nil                                    ; 内置包
-  :defer t                                       ; 按需加载
-  :bind (("C-x p f" . project-find-file)        ; 快速找文件
-         ("C-x p g" . project-find-regexp)      ; 全文搜索（rg）
-         ("C-x p b" . project-switch-to-buffer) ; 仅项目内 buffer
-         ("C-x p k" . project-kill-buffers)     ; 一键关闭项目 buffer
-         ("C-x p p" . project-switch-project)   ; 最近项目切换
-         ("C-x p d" . project-dired)            ; 在项目根打开 dired
-         ("C-x p c" . project-compile)          ; 在项目根编译
-         ("C-x p e" . project-eshell))          ; 在项目根开 eshell
-  :custom
-  ;; 用 ripgrep 替代 grep（需先装 rg）
-  (project-find-regexp-function (if (executable-find "rg")
-                                    #'project-ripgrep
-                                  #'project-find-regexp))
-  ;; 缓存 50 个最近项目
-  (project-list-size 50)
-  ;; 把缓存文件集中存放
-  (project-list-file (locate-user-emacs-file "etc/project-list.el"))
-  ;; 模糊匹配：vertico 用户自动生效，默认 completion 也够用
-  (project-completion-system 'default))
 (use-package eldoc
   :after eglot
   :bind
@@ -2901,19 +2831,6 @@
     (when-let* ((pos (get-text-property button 'position (marker-buffer button))))
       (helpful--goto-char-widen pos)))
   (advice-add #'helpful--navigate :override #'my/helpful--navigate))
-(use-package magit
-  :ensure t
-  :hook (git-commit-setup . git-commit-turn-on-flyspell)
-  :bind (("C-x g" . magit-status)
-         ("C-x M-g" . magit-dispatch)
-         ("C-c M-g" . magit-file-dispatch))
-  :custom
-  (magit-diff-refine-hunk t)
-  (magit-diff-paint-whitespace nil)
-  (magit-ediff-dwim-show-on-hunks t))
-(use-package gptel-magit
-  :ensure t
-  :hook (magit-mode . gptel-magit-install))
 #+end_src
 ** LaTeX 配置
 #+begin_src emacs-lisp
@@ -3171,7 +3088,7 @@
         reftex-cite-format 'biblatex))
 #+end_src
 ** 工具集成
-*** CSV配置
+*** CSV
 #+begin_src emacs-lisp
 (use-package csv-mode
   :ensure t
@@ -3224,7 +3141,7 @@
          ("C-c <return>" . gptel-send)
          ("C-c C-g" . gptel-abort)
          :map gptel-mode-map
-         ("C-c C-x t" . gptel-set-topic))
+          ("C-c C-x t" . gptel-org-set-topic))
   :custom
   (gptel-prompt-prefix-alist
    '((markdown-mode . "### ")
